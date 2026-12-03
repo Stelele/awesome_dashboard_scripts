@@ -9,6 +9,7 @@ from awesome_dashboard.api.dashboard import (
 	grouped_sales_summary,
 )
 from awesome_dashboard.api.expense_posting import (
+	amend_expense_entry,
 	cancel_expense_entries,
 	expense_batch_status,
 	post_expense_batch,

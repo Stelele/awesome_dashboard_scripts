@@ -4,7 +4,7 @@ import frappe
 from frappe import _
 from frappe.utils.background_jobs import get_job
 
-from awesome_dashboard.expense_posting.posting import cancel_lines, line_statuses
+from awesome_dashboard.expense_posting.posting import amend_line, cancel_lines, line_statuses
 from awesome_dashboard.expense_posting.validation import resolve_cash_account, validate_entries
 
 MAX_KEY_LENGTH = 100
@@ -74,3 +74,18 @@ def cancel_expense_entries(ops_line_ids: list | str) -> dict[str, str]:
 	"""
 	ids = frappe.parse_json(ops_line_ids) if isinstance(ops_line_ids, str) else ops_line_ids
 	return cancel_lines(list(ids or []))
+
+
+@frappe.whitelist(methods=["POST"])
+def amend_expense_entry(ops_line_id: str, expense_account: str, cost_center: str) -> dict:
+	"""Re-point a posted ops line to another expense account and cost centre (spec §7).
+
+	Not amend_expense_journal_entry: the erpnext-dashboard still calls that one with its own
+	arguments for other companies.
+
+	args:
+	        ops_line_id: the line to re-point
+	        expense_account: the new expense account
+	        cost_center: the new cost centre
+	"""
+	return {"journal_entry": amend_line(ops_line_id, expense_account, cost_center)}

@@ -6,9 +6,19 @@ concurrent or replayed, therefore waits on that row and then reuses the entry in
 again (spec §7, ledger 38).
 """
 
-import frappe
+from decimal import Decimal
 
-from awesome_dashboard.expense_posting.validation import ValidEntry, resolve_cash_account, validate_entries
+import frappe
+from frappe import _
+
+from awesome_dashboard.expense_posting.validation import (
+	ValidEntry,
+	account_problem,
+	cost_center_problem,
+	resolve_cash_account,
+	validate_entries,
+	validate_posting_date,
+)
 
 POSTING = "Ops Line Posting"
 SUBMITTED = "Submitted"
@@ -136,3 +146,57 @@ def cancel_lines(ops_line_ids: list[str]) -> dict[str, str]:
 		if row.status != CANCELLED:
 			frappe.db.set_value(POSTING, line_id, "status", CANCELLED)
 	return {line_id: row.journal_entry for line_id, row in rows.items()}
+
+
+def amend_line(ops_line_id: str, expense_account: str, cost_center: str) -> str:
+	"""Re-point a posted line: cancel its entry and submit an amendment debiting the new account on
+	the new cost centre, crediting Cash, keeping the date, amount, remark and line id.
+
+	Retry-safe: if the current entry already debits this account on this cost centre, it is
+	returned unchanged."""
+	row = _locked(ops_line_id)
+	if not row or not row.journal_entry:
+		frappe.throw(_("line {0}: never posted").format(ops_line_id))
+	if row.status == CANCELLED or not _is_submitted(row.journal_entry):
+		frappe.throw(_("line {0}: voided, can't be re-pointed").format(ops_line_id))
+
+	current = frappe.get_doc("Journal Entry", row.journal_entry)
+	debit = next(r for r in current.accounts if r.debit_in_account_currency)
+	if debit.account == expense_account and debit.cost_center == cost_center:
+		return current.name
+
+	company = current.company
+	problems = [
+		p
+		for p in (
+			account_problem(company, expense_account),
+			cost_center_problem(company, cost_center),
+			validate_posting_date(company, current.posting_date),
+		)
+		if p
+	]
+	if problems:
+		frappe.throw("\n".join(f"line {ops_line_id}: {p}" for p in problems))
+	cash_account = resolve_cash_account(company)
+	amount = Decimal(str(debit.debit_in_account_currency))
+
+	current.cancel()
+	amended = frappe.get_doc(
+		{
+			"doctype": "Journal Entry",
+			"voucher_type": current.voucher_type,
+			"company": company,
+			"posting_date": current.posting_date,
+			"user_remark": current.user_remark,
+			"ops_line_id": ops_line_id,
+			"amended_from": current.name,
+			"accounts": [
+				{"account": expense_account, "cost_center": cost_center, "debit_in_account_currency": amount},
+				{"account": cash_account, "cost_center": cost_center, "credit_in_account_currency": amount},
+			],
+		}
+	)
+	amended.insert()
+	amended.submit()
+	frappe.db.set_value(POSTING, ops_line_id, {"journal_entry": amended.name, "status": SUBMITTED})
+	return amended.name
