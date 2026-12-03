@@ -144,6 +144,9 @@ class TestValidation(IntegrationTestCase):
 			frappe.set_user("Administrator")
 			period.delete()
 
+	def test_a_date_with_no_fiscal_year_is_refused_up_front(self):
+		self.assertIn("line no-fy:", self.refused([self.entry("no-fy", posting_date="2031-06-01")]))
+
 	def test_a_bad_date_is_refused(self):
 		self.assertIn("line date:", self.refused([self.entry("date", posting_date="2026-13-45")]))
 

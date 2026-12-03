@@ -147,6 +147,23 @@ class TestPostBatch(PostingTestCase):
 			frappe.db.get_value("Ops Line Posting", line["ops_line_id"], "journal_entry"),
 		)
 
+	def test_a_batch_that_times_out_waiting_for_a_lock_retries(self):
+		# Two batches serialise on the ops naming series; the second can hit the lock-wait timeout.
+		line = self.entry()
+		real_claim = posting._claim
+		raised = []
+
+		def claim(line_id):
+			if not raised:
+				raised.append(True)
+				raise frappe.QueryTimeoutError("Lock wait timeout exceeded")
+			return real_claim(line_id)
+
+		with patch.object(posting, "_claim", side_effect=claim):
+			self.post(line)
+		self.assertTrue(raised)
+		self.assertEqual(self.submitted_count(line["ops_line_id"]), 1)
+
 	def test_a_batch_that_keeps_losing_gives_up(self):
 		with (
 			patch.object(posting, "_claim", side_effect=frappe.QueryDeadlockError("still contended")),
@@ -213,8 +230,11 @@ class TestPostBatch(PostingTestCase):
 
 class FailedResult:
 	exc_string = (
-		"Traceback (most recent call last):\n  File ...\n"
+		"Traceback (most recent call last):\n"
+		'  File "posting.py", line 40, in run_batch\n'
+		"    valid = validate_entries(company, entries)\n"
 		"frappe.exceptions.ValidationError: line x: account disabled\n"
+		"line y: cost centre is a group\n"
 	)
 
 
@@ -247,13 +267,19 @@ class TestBatchStatus(PostingTestCase):
 		result = self.status([line["ops_line_id"]], key="gone", job=None)
 
 		self.assertEqual(result["lines"][line["ops_line_id"]]["status"], "Submitted")
-		self.assertEqual(result["job"], {"status": "none", "error": None})
+		self.assertEqual(result["job"], {"status": "none", "exc_type": None, "error": None})
 
 	def test_a_failed_job_reports_its_error(self):
 		result = self.status([new_line_id()], key="k-failed", job=FailedJob())
+		# Every bad line, not just the last, and the class apart so the caller can tell a
+		# permanent refusal from a transient failure.
 		self.assertEqual(
 			result["job"],
-			{"status": "failed", "error": "frappe.exceptions.ValidationError: line x: account disabled"},
+			{
+				"status": "failed",
+				"exc_type": "frappe.exceptions.ValidationError",
+				"error": "line x: account disabled\nline y: cost centre is a group",
+			},
 		)
 
 	def test_an_entry_cancelled_in_desk_reports_cancelled(self):
@@ -264,3 +290,59 @@ class TestBatchStatus(PostingTestCase):
 		lines = self.status([line["ops_line_id"]])["lines"]
 
 		self.assertEqual(lines[line["ops_line_id"]], {"status": "Cancelled", "journal_entry": je})
+
+
+class TestStaleSnapshot(PostingTestCase):
+	"""MariaDB before 11.8 (or with innodb_snapshot_isolation off): a plain read sees the job's
+	snapshot, so another job's committed posting is invisible to it unless read with a lock."""
+
+	def other_connection(self):
+		import MySQLdb
+
+		return MySQLdb.connect(
+			host=frappe.conf.db_host or "127.0.0.1",
+			port=int(frappe.conf.db_port or 3306),
+			user=frappe.conf.db_user or frappe.conf.db_name,
+			passwd=frappe.conf.db_password,
+			db=frappe.conf.db_name,
+		)
+
+	def test_a_posting_committed_by_another_job_after_this_one_began_is_reused(self):
+		line = self.entry()
+		line_id = line["ops_line_id"]
+		voided = self.post(line)[line_id]
+		posting.cancel_lines([line_id])
+		frappe.db.commit()
+
+		other = self.other_connection()
+		winner = f"ACC-JV-OPS-TEST-{frappe.generate_hash(length=6)}"
+		try:
+			frappe.db.sql("SET SESSION innodb_snapshot_isolation = OFF")
+			# This job's snapshot starts here, before the other job commits.
+			frappe.db.sql("select docstatus from `tabJournal Entry` where name = %s", voided)
+			cur = other.cursor()
+			cur.execute(
+				"insert into `tabJournal Entry` (name, docstatus, company, posting_date, ops_line_id)"
+				" values (%s, 1, %s, '2026-12-02', %s)",
+				(winner, self.setup.company, line_id),
+			)
+			cur.execute(
+				"update `tabOps Line Posting` set status = 'Submitted', journal_entry = %s where name = %s",
+				(winner, line_id),
+			)
+			other.commit()
+
+			posted = self.post(line)[line_id]
+
+			self.assertEqual(posted, winner)
+		finally:
+			frappe.db.rollback()
+			frappe.db.sql("SET SESSION innodb_snapshot_isolation = ON")
+			cur = other.cursor()
+			cur.execute("delete from `tabJournal Entry` where name = %s", (winner,))
+			cur.execute(
+				"update `tabOps Line Posting` set status = 'Cancelled', journal_entry = %s where name = %s",
+				(voided, line_id),
+			)
+			other.commit()
+			other.close()

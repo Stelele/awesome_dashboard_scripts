@@ -15,6 +15,7 @@ from erpnext.accounts.general_ledger import (
 	validate_accounting_period,
 	validate_against_pcv,
 )
+from erpnext.accounts.utils import get_fiscal_year
 from frappe import _
 from frappe.utils import getdate
 
@@ -129,6 +130,7 @@ def cost_center_problem(company: str, cost_center: str | None) -> str | None:
 def validate_posting_date(company: str, posting_date) -> str | None:
 	"""The reason ERPNext would refuse a Journal Entry on this date, or None."""
 	try:
+		get_fiscal_year(posting_date, company=company)
 		check_freezing_date(posting_date, company)
 		validate_against_pcv(False, posting_date, company)
 		validate_accounting_period(

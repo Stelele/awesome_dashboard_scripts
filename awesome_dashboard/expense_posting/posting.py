@@ -45,9 +45,10 @@ def run_batch(company: str, key: str, entries: list[dict]) -> dict[str, str]:
 	for attempt in range(1, BATCH_ATTEMPTS + 1):
 		try:
 			return {entry.ops_line_id: post_line(company, cash_account, entry) for entry in valid}
-		except frappe.QueryDeadlockError:
-			# MariaDB 11.8 snapshot isolation raises 1020 ("Record has changed since last read")
-			# for a locking read of a row another job committed after this transaction began.
+		except frappe.QueryDeadlockError, frappe.QueryTimeoutError:
+			# Lost a race: a deadlock, a lock-wait timeout behind another batch, MariaDB 11.8
+			# snapshot isolation's 1020 ("Record has changed since last read"), or _claim finding
+			# a posting another job committed after this transaction began.
 			if attempt == BATCH_ATTEMPTS:
 				raise
 			frappe.db.rollback()
@@ -96,9 +97,10 @@ def _claim(line_id: str):
 	try:
 		frappe.get_doc({"doctype": POSTING, "ops_line_id": line_id, "status": SUBMITTED}).insert()
 	except frappe.DuplicateEntryError:
-		# Another job inserted it first and has committed; a locking read sees its row.
+		# Another job inserted it first and has committed. Its Journal Entry is invisible to this
+		# transaction's snapshot, so start the batch over in a fresh one rather than read on.
 		frappe.db.rollback(save_point="ops_line_claim")
-		return _locked(line_id)
+		raise frappe.QueryDeadlockError(f"line {line_id}: posted by another job meanwhile") from None
 	return None
 
 
@@ -107,7 +109,12 @@ def _locked(line_id: str):
 
 
 def _is_submitted(journal_entry: str | None) -> bool:
-	return bool(journal_entry) and frappe.db.get_value("Journal Entry", journal_entry, "docstatus") == 1
+	# A locking read: a plain one answers from this transaction's snapshot and can miss an entry
+	# another job committed since, which would post the line twice.
+	return (
+		bool(journal_entry)
+		and frappe.db.get_value("Journal Entry", journal_entry, "docstatus", for_update=True) == 1
+	)
 
 
 def line_statuses(ops_line_ids: list[str]) -> dict[str, dict]:

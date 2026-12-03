@@ -1,5 +1,7 @@
 """Endpoints the Njeremoto Operations backend posts approved expenses through (spec §7)."""
 
+import re
+
 import frappe
 from frappe import _
 from frappe.utils.background_jobs import get_job
@@ -54,15 +56,29 @@ def expense_batch_status(ops_line_ids: list | str, key: str | None = None) -> di
 def _job_state(key: str | None) -> dict:
 	job = get_job(f"ops-{key}") if key else None
 	if not job:
-		return {"status": "none", "error": None}
+		return {"status": "none", "exc_type": None, "error": None}
 	status = job.get_status(refresh=False)
 	status = getattr(status, "value", status)
-	error = None
+	exc_type, error = None, None
 	if status == "failed":
 		result = job.latest_result()
 		if result and result.exc_string:
-			error = result.exc_string.strip().splitlines()[-1]
-	return {"status": status, "error": error}
+			exc_type, error = _exception_of(result.exc_string)
+	return {"status": status, "exc_type": exc_type, "error": error}
+
+
+_EXCEPTION_LINE = re.compile(r"^([A-Za-z_][\w.]*(?:Error|Exception|Exit|Interrupt)): ?(.*)$")
+
+
+def _exception_of(traceback: str) -> tuple[str | None, str]:
+	"""The exception class and its whole message (which may run over several lines) from a
+	formatted traceback."""
+	lines = traceback.strip().splitlines()
+	for i in range(len(lines) - 1, -1, -1):
+		match = _EXCEPTION_LINE.match(lines[i])
+		if match:
+			return match.group(1), "\n".join([match.group(2), *lines[i + 1 :]]).strip()
+	return None, lines[-1] if lines else ""
 
 
 @frappe.whitelist(methods=["POST"])
