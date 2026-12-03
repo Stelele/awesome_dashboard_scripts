@@ -1,0 +1,82 @@
+"""Writing ops expense lines to ERPNext as Journal Entries.
+
+A line is claimed before its Journal Entry exists: its `Ops Line Posting` row is inserted first
+(the primary key is the line id) or locked if it is already there. A second job for the same line,
+concurrent or replayed, therefore waits on that row and then reuses the entry instead of posting
+again (spec §7, ledger 38).
+"""
+
+import frappe
+
+from awesome_dashboard.expense_posting.validation import ValidEntry, resolve_cash_account, validate_entries
+
+POSTING = "Ops Line Posting"
+SUBMITTED = "Submitted"
+CANCELLED = "Cancelled"
+
+
+def run_batch(company: str, key: str, entries: list[dict]) -> dict[str, str]:
+	"""The background job behind post_expense_batch: post every line, or (on any error) none.
+
+	No commit or rollback here: the job runner commits on success and rolls back on an exception,
+	which is what makes the batch all or nothing."""
+	valid = validate_entries(company, entries)
+	cash_account = resolve_cash_account(company)
+	return {entry.ops_line_id: post_line(company, cash_account, entry) for entry in valid}
+
+
+def post_line(company: str, cash_account: str, entry: ValidEntry) -> str:
+	"""The submitted Journal Entry for this line: the existing one, or a new one."""
+	row = _claim(entry.ops_line_id)
+	if row and row.status == SUBMITTED and _is_submitted(row.journal_entry):
+		return row.journal_entry
+
+	je = frappe.get_doc(
+		{
+			"doctype": "Journal Entry",
+			"voucher_type": "Journal Entry",
+			"company": company,
+			"posting_date": entry.posting_date,
+			"user_remark": entry.user_remark,
+			"ops_line_id": entry.ops_line_id,
+			"accounts": [
+				{
+					"account": entry.expense_account,
+					"cost_center": entry.cost_center,
+					"debit_in_account_currency": entry.amount,
+				},
+				{
+					"account": cash_account,
+					"cost_center": entry.cost_center,
+					"credit_in_account_currency": entry.amount,
+				},
+			],
+		}
+	)
+	je.insert()
+	je.submit()
+	frappe.db.set_value(POSTING, entry.ops_line_id, {"journal_entry": je.name, "status": SUBMITTED})
+	return je.name
+
+
+def _claim(line_id: str):
+	"""Lock this line's posting row, inserting it if there is none. Returns the row as it was
+	before this call (None when this call created it)."""
+	if frappe.db.get_value(POSTING, line_id, "name"):
+		return _locked(line_id)
+	frappe.db.savepoint("ops_line_claim")
+	try:
+		frappe.get_doc({"doctype": POSTING, "ops_line_id": line_id, "status": SUBMITTED}).insert()
+	except frappe.DuplicateEntryError:
+		# Another job inserted it first and has committed; a locking read sees its row.
+		frappe.db.rollback(save_point="ops_line_claim")
+		return _locked(line_id)
+	return None
+
+
+def _locked(line_id: str):
+	return frappe.db.get_value(POSTING, line_id, ["status", "journal_entry"], as_dict=True, for_update=True)
+
+
+def _is_submitted(journal_entry: str | None) -> bool:
+	return bool(journal_entry) and frappe.db.get_value("Journal Entry", journal_entry, "docstatus") == 1
