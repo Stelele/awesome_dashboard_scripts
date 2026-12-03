@@ -115,11 +115,16 @@ def _ensure_company():
 
 
 def _ensure_account(account_name: str) -> str:
+	return ensure_account(account_name)
+
+
+def ensure_account(account_name: str, root_type: str = "Expense", **fields) -> str:
+	"""A leaf account under the company's first non-root group of `root_type`; `fields` override."""
 	name = f"{account_name} - {ABBR}"
 	if not frappe.db.exists("Account", name):
 		parent = frappe.db.get_value(
 			"Account",
-			{"company": COMPANY, "root_type": "Expense", "is_group": 1, "parent_account": ["is", "set"]},
+			{"company": COMPANY, "root_type": root_type, "is_group": 1, "parent_account": ["is", "set"]},
 		)
 		frappe.get_doc(
 			{
@@ -128,6 +133,7 @@ def _ensure_account(account_name: str) -> str:
 				"company": COMPANY,
 				"parent_account": parent,
 				"account_currency": "USD",
+				**fields,
 			}
 		).insert(ignore_permissions=True)
 	return name
