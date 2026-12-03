@@ -383,7 +383,7 @@ def process_pos_refund(invoice_name: str, return_items: str, company: str | None
 	"""
 	try:
 		return_items = json.loads(return_items)
-	except ValueError, TypeError:
+	except (ValueError, TypeError):
 		frappe.throw(_("Invalid return items payload."))
 
 	if not return_items or not isinstance(return_items, list):
