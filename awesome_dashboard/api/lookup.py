@@ -103,8 +103,14 @@ def create_cost_center(company: str, cost_center_name: str):
 				.name
 			)
 		except frappe.DuplicateEntryError:
-			# A concurrent create of the same name won; hand back its cost centre.
+			# A concurrent create of the same name won; hand back its cost centre. This request's
+			# snapshot may predate the winner's commit, so it can still be invisible here: refuse
+			# rather than answer with no name.
 			existing = _usable_cost_center(company, cost_center_name)
+			if not existing:
+				frappe.throw(
+					_("Cost centre {0} was just created by someone else; try again.").format(cost_center_name)
+				)
 	return {"name": existing, "cost_center_name": cost_center_name}
 
 

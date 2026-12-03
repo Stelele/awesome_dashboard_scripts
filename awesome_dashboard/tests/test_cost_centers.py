@@ -80,3 +80,19 @@ class TestCostCenters(IntegrationTestCase):
 		with patch.object(frappe.db, "get_value", side_effect=get_value):
 			self.assertEqual(create_cost_center(self.setup.company, name), winner)
 		self.assertTrue(missed)
+
+	def test_a_lost_race_whose_winner_is_not_visible_is_refused_not_returned_empty(self):
+		name = f"Ops Ghost {frappe.generate_hash(length=6)}"
+		create_cost_center(self.setup.company, name)
+		real_get_value = frappe.db.get_value
+
+		def get_value(doctype, filters=None, *args, **kwargs):
+			if doctype == "Cost Center" and isinstance(filters, dict) and "cost_center_name" in filters:
+				return None
+			return real_get_value(doctype, filters, *args, **kwargs)
+
+		with (
+			patch.object(frappe.db, "get_value", side_effect=get_value),
+			self.assertRaises(frappe.ValidationError),
+		):
+			create_cost_center(self.setup.company, name)
