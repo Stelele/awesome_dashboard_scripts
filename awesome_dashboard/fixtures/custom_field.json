@@ -1,0 +1,15 @@
+[
+ {
+  "doctype": "Custom Field",
+  "dt": "Journal Entry",
+  "fieldname": "ops_line_id",
+  "fieldtype": "Data",
+  "insert_after": "user_remark",
+  "label": "Ops Line ID",
+  "module": "Awesome Dashboard",
+  "name": "Journal Entry-ops_line_id",
+  "no_copy": 1,
+  "read_only": 1,
+  "search_index": 1
+ }
+]
