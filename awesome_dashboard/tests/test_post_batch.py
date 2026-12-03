@@ -6,7 +6,7 @@ import frappe
 from erpnext.accounts.doctype.journal_entry.journal_entry import JournalEntry
 from frappe.tests import IntegrationTestCase
 
-from awesome_dashboard.api.expense_posting import post_expense_batch
+from awesome_dashboard.api.expense_posting import expense_batch_status, post_expense_batch
 from awesome_dashboard.expense_posting.posting import run_batch
 from awesome_dashboard.tests.factories import make_ops_setup, new_line_id
 
@@ -170,3 +170,58 @@ class TestPostBatch(PostingTestCase):
 			with patch.object(frappe, "enqueue") as enqueue, self.assertRaises(frappe.ValidationError):
 				post_expense_batch(self.setup.company, key, [self.entry()])
 			enqueue.assert_not_called()
+
+
+class FailedResult:
+	exc_string = (
+		"Traceback (most recent call last):\n  File ...\n"
+		"frappe.exceptions.ValidationError: line x: account disabled\n"
+	)
+
+
+class FailedJob:
+	def get_status(self, refresh=True):
+		return "failed"
+
+	def latest_result(self):
+		return FailedResult()
+
+
+class TestBatchStatus(PostingTestCase):
+	def status(self, ids, key=None, job=None):
+		with patch("awesome_dashboard.api.expense_posting.get_job", return_value=job):
+			return expense_batch_status(json.dumps(ids), key)
+
+	def test_status_reports_each_line(self):
+		posted, never = self.entry(), new_line_id()
+		je = self.post(posted)[posted["ops_line_id"]]
+
+		lines = self.status([posted["ops_line_id"], never])["lines"]
+
+		self.assertEqual(lines[posted["ops_line_id"]], {"status": "Submitted", "journal_entry": je})
+		self.assertEqual(lines[never], {"status": "NotPosted", "journal_entry": None})
+
+	def test_status_does_not_need_the_job(self):
+		line = self.entry()
+		self.post(line)
+
+		result = self.status([line["ops_line_id"]], key="gone", job=None)
+
+		self.assertEqual(result["lines"][line["ops_line_id"]]["status"], "Submitted")
+		self.assertEqual(result["job"], {"status": "none", "error": None})
+
+	def test_a_failed_job_reports_its_error(self):
+		result = self.status([new_line_id()], key="k-failed", job=FailedJob())
+		self.assertEqual(
+			result["job"],
+			{"status": "failed", "error": "frappe.exceptions.ValidationError: line x: account disabled"},
+		)
+
+	def test_an_entry_cancelled_in_desk_reports_cancelled(self):
+		line = self.entry()
+		je = self.post(line)[line["ops_line_id"]]
+		self.cancel_je(je)
+
+		lines = self.status([line["ops_line_id"]])["lines"]
+
+		self.assertEqual(lines[line["ops_line_id"]], {"status": "Cancelled", "journal_entry": je})

@@ -2,7 +2,9 @@
 
 import frappe
 from frappe import _
+from frappe.utils.background_jobs import get_job
 
+from awesome_dashboard.expense_posting.posting import line_statuses
 from awesome_dashboard.expense_posting.validation import resolve_cash_account, validate_entries
 
 MAX_KEY_LENGTH = 100
@@ -34,3 +36,30 @@ def post_expense_batch(company: str, key: str, entries: list | str) -> dict:
 		entries=entries,
 	)
 	return {"job_id": job_id}
+
+
+@frappe.whitelist()
+def expense_batch_status(ops_line_ids: list | str, key: str | None = None) -> dict:
+	"""Where each line stands in ERPNext, read from Ops Line Posting (RQ forgets results after
+	10 minutes), plus the state of job ops-{key} while RQ still remembers it.
+
+	args:
+	        ops_line_ids: the lines to report on
+	        key: (optional) the key the batch was posted with
+	"""
+	ids = frappe.parse_json(ops_line_ids) if isinstance(ops_line_ids, str) else ops_line_ids
+	return {"lines": line_statuses(list(ids or [])), "job": _job_state(key)}
+
+
+def _job_state(key: str | None) -> dict:
+	job = get_job(f"ops-{key}") if key else None
+	if not job:
+		return {"status": "none", "error": None}
+	status = job.get_status(refresh=False)
+	status = getattr(status, "value", status)
+	error = None
+	if status == "failed":
+		result = job.latest_result()
+		if result and result.exc_string:
+			error = result.exc_string.strip().splitlines()[-1]
+	return {"status": status, "error": error}

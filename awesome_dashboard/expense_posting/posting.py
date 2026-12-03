@@ -80,3 +80,42 @@ def _locked(line_id: str):
 
 def _is_submitted(journal_entry: str | None) -> bool:
 	return bool(journal_entry) and frappe.db.get_value("Journal Entry", journal_entry, "docstatus") == 1
+
+
+def line_statuses(ops_line_ids: list[str]) -> dict[str, dict]:
+	"""Each line's posting as ERPNext holds it now. A Journal Entry cancelled by hand in Desk
+	reports Cancelled even while its posting row still says Submitted."""
+	rows = (
+		{
+			r.name: r
+			for r in frappe.get_all(
+				POSTING, filters={"name": ["in", ops_line_ids]}, fields=["name", "status", "journal_entry"]
+			)
+		}
+		if ops_line_ids
+		else {}
+	)
+	docstatus = (
+		dict(
+			frappe.get_all(
+				"Journal Entry",
+				filters={"name": ["in", [r.journal_entry for r in rows.values() if r.journal_entry]]},
+				fields=["name", "docstatus"],
+				as_list=True,
+			)
+		)
+		if rows
+		else {}
+	)
+	result = {}
+	for line_id in ops_line_ids:
+		row = rows.get(line_id)
+		if not row or not row.journal_entry:
+			result[line_id] = {"status": "NotPosted", "journal_entry": None}
+			continue
+		cancelled = row.status == CANCELLED or docstatus.get(row.journal_entry) == 2
+		result[line_id] = {
+			"status": CANCELLED if cancelled else SUBMITTED,
+			"journal_entry": row.journal_entry,
+		}
+	return result
