@@ -4,7 +4,7 @@ import frappe
 from frappe import _
 from frappe.utils.background_jobs import get_job
 
-from awesome_dashboard.expense_posting.posting import line_statuses
+from awesome_dashboard.expense_posting.posting import cancel_lines, line_statuses
 from awesome_dashboard.expense_posting.validation import resolve_cash_account, validate_entries
 
 MAX_KEY_LENGTH = 100
@@ -63,3 +63,14 @@ def _job_state(key: str | None) -> dict:
 		if result and result.exc_string:
 			error = result.exc_string.strip().splitlines()[-1]
 	return {"status": status, "error": error}
+
+
+@frappe.whitelist(methods=["POST"])
+def cancel_expense_entries(ops_line_ids: list | str) -> dict[str, str]:
+	"""Cancel the Journal Entries for these lines, all or none. Already cancelled is success.
+
+	args:
+	        ops_line_ids: the lines whose entries to cancel
+	"""
+	ids = frappe.parse_json(ops_line_ids) if isinstance(ops_line_ids, str) else ops_line_ids
+	return cancel_lines(list(ids or []))

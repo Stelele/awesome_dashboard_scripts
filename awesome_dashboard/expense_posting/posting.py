@@ -119,3 +119,20 @@ def line_statuses(ops_line_ids: list[str]) -> dict[str, dict]:
 			"journal_entry": row.journal_entry,
 		}
 	return result
+
+
+def cancel_lines(ops_line_ids: list[str]) -> dict[str, str]:
+	"""Cancel each line's Journal Entry; an entry already cancelled counts as done (retry-safe).
+
+	Every line is checked before anything is cancelled, and the request is one transaction."""
+	rows = {line_id: _locked(line_id) for line_id in ops_line_ids}
+	never = [line_id for line_id, row in rows.items() if not row or not row.journal_entry]
+	if never:
+		frappe.throw("\n".join(f"line {line_id}: never posted" for line_id in never))
+
+	for line_id, row in rows.items():
+		if frappe.db.get_value("Journal Entry", row.journal_entry, "docstatus") == 1:
+			frappe.get_doc("Journal Entry", row.journal_entry).cancel()
+		if row.status != CANCELLED:
+			frappe.db.set_value(POSTING, line_id, "status", CANCELLED)
+	return {line_id: row.journal_entry for line_id, row in rows.items()}
