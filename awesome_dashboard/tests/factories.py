@@ -101,6 +101,10 @@ def _ensure_fiscal_year():
 def _ensure_company():
 	if frappe.db.exists("Company", COMPANY):
 		return
+	# Normally made by the setup wizard, which a fresh test site (CI) never runs; creating a
+	# company's default warehouses needs it.
+	if not frappe.db.exists("Warehouse Type", "Transit"):
+		frappe.get_doc({"doctype": "Warehouse Type", "name": "Transit"}).insert(ignore_permissions=True)
 	frappe.get_doc(
 		{
 			"doctype": "Company",
