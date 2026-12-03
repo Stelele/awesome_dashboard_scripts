@@ -7,6 +7,7 @@ from erpnext.accounts.doctype.journal_entry.journal_entry import JournalEntry
 from frappe.tests import IntegrationTestCase
 
 from awesome_dashboard.api.expense_posting import expense_batch_status, post_expense_batch
+from awesome_dashboard.expense_posting import posting
 from awesome_dashboard.expense_posting.posting import run_batch
 from awesome_dashboard.tests.factories import make_ops_setup, new_line_id
 
@@ -97,9 +98,11 @@ class TestPostBatch(PostingTestCase):
 			self.assertEqual(self.submitted_count(line["ops_line_id"]), 1)
 
 	def test_a_posting_already_claimed_by_another_job_is_reused(self):
-		# The path a concurrent job takes: its first read misses, its insert hits the primary key.
+		# The path a concurrent job takes: its first read misses, its insert hits the primary key
+		# of a row the other job has committed. The batch retries in a fresh transaction and reuses it.
 		line = self.entry()
 		first = self.post(line)[line["ops_line_id"]]
+		frappe.db.commit()
 		real_get_value = frappe.db.get_value
 		missed = []
 
@@ -114,6 +117,35 @@ class TestPostBatch(PostingTestCase):
 		self.assertTrue(missed)
 		self.assertEqual(again, first)
 		self.assertEqual(frappe.db.count("Journal Entry", {"ops_line_id": line["ops_line_id"]}), 1)
+
+	def test_a_batch_that_loses_a_lock_race_retries_in_a_fresh_transaction(self):
+		# MariaDB 11.8 snapshot isolation: a locking read of a row another job committed after this
+		# transaction began raises 1020, which Frappe surfaces as QueryDeadlockError.
+		line = self.entry()
+		real_claim = posting._claim
+		raised = []
+
+		def claim(line_id):
+			if not raised:
+				raised.append(True)
+				raise frappe.QueryDeadlockError("Record has changed since last read")
+			return real_claim(line_id)
+
+		with patch.object(posting, "_claim", side_effect=claim):
+			posted = self.post(line)
+		self.assertTrue(raised)
+		self.assertEqual(self.submitted_count(line["ops_line_id"]), 1)
+		self.assertEqual(
+			posted[line["ops_line_id"]],
+			frappe.db.get_value("Ops Line Posting", line["ops_line_id"], "journal_entry"),
+		)
+
+	def test_a_batch_that_keeps_losing_gives_up(self):
+		with (
+			patch.object(posting, "_claim", side_effect=frappe.QueryDeadlockError("still contended")),
+			self.assertRaises(frappe.QueryDeadlockError),
+		):
+			self.post(self.entry())
 
 	def test_a_cancelled_posting_is_posted_again(self):
 		line = self.entry()

@@ -25,14 +25,27 @@ SUBMITTED = "Submitted"
 CANCELLED = "Cancelled"
 
 
+# A batch that loses a lock race to another job for the same lines starts over in a fresh
+# transaction, where it sees the other job's committed postings and reuses them.
+BATCH_ATTEMPTS = 3
+
+
 def run_batch(company: str, key: str, entries: list[dict]) -> dict[str, str]:
 	"""The background job behind post_expense_batch: post every line, or (on any error) none.
 
-	No commit or rollback here: the job runner commits on success and rolls back on an exception,
-	which is what makes the batch all or nothing."""
+	No commit here: the job runner commits on success and rolls back on an exception, which is
+	what makes the batch all or nothing. The only rollback is the one before a retry."""
 	valid = validate_entries(company, entries)
 	cash_account = resolve_cash_account(company)
-	return {entry.ops_line_id: post_line(company, cash_account, entry) for entry in valid}
+	for attempt in range(1, BATCH_ATTEMPTS + 1):
+		try:
+			return {entry.ops_line_id: post_line(company, cash_account, entry) for entry in valid}
+		except frappe.QueryDeadlockError:
+			# MariaDB 11.8 snapshot isolation raises 1020 ("Record has changed since last read")
+			# for a locking read of a row another job committed after this transaction began.
+			if attempt == BATCH_ATTEMPTS:
+				raise
+			frappe.db.rollback()
 
 
 def post_line(company: str, cash_account: str, entry: ValidEntry) -> str:
