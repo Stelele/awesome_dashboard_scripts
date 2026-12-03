@@ -70,6 +70,7 @@ class TestAmend(PostingTestCase):
 
 		je = frappe.get_doc("Journal Entry", new)
 		self.assertEqual((je.docstatus, je.amended_from), (1, old))
+		self.assertEqual(new, f"{old}-1")
 		self.assertEqual(frappe.db.get_value("Journal Entry", old, "docstatus"), 2)
 		self.assertEqual(str(je.posting_date), "2026-12-02")
 		self.assertEqual(je.ops_line_id, line["ops_line_id"])

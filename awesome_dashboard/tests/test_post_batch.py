@@ -62,6 +62,13 @@ class TestPostBatch(PostingTestCase):
 			row = frappe.db.get_value("Ops Line Posting", line_id, ["status", "journal_entry"], as_dict=True)
 			self.assertEqual((row.status, row.journal_entry), ("Submitted", name))
 
+	def test_ops_entries_take_their_own_naming_series(self):
+		# A batch holds its naming-series row until it commits. On its own series it never blocks
+		# (or, under MariaDB 11.8 snapshot isolation, fails) Journal Entries made anywhere else.
+		line = self.entry()
+		name = self.post(line)[line["ops_line_id"]]
+		self.assertTrue(name.startswith("ACC-JV-OPS-"), name)
+
 	def test_one_bad_row_posts_nothing(self):
 		good, bad = self.entry(), self.entry(amount="-1")
 		with self.assertRaises(frappe.ValidationError):

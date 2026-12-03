@@ -10,6 +10,7 @@ from decimal import Decimal
 
 import frappe
 from frappe import _
+from frappe.model.naming import make_autoname
 
 from awesome_dashboard.expense_posting.validation import (
 	ValidEntry,
@@ -21,6 +22,10 @@ from awesome_dashboard.expense_posting.validation import (
 )
 
 POSTING = "Ops Line Posting"
+# Ops entries take their own naming series. A batch holds its series row until it commits; on the
+# shared ACC-JV- series every other Journal Entry on the site would wait behind it and, under
+# MariaDB 11.8 snapshot isolation, then fail with error 1020 instead of going through.
+OPS_JE_SERIES = "ACC-JV-OPS-.YYYY.-.#####"
 SUBMITTED = "Submitted"
 CANCELLED = "Cancelled"
 
@@ -76,7 +81,7 @@ def post_line(company: str, cash_account: str, entry: ValidEntry) -> str:
 			],
 		}
 	)
-	je.insert()
+	je.insert(set_name=make_autoname(OPS_JE_SERIES, "Journal Entry"))
 	je.submit()
 	frappe.db.set_value(POSTING, entry.ops_line_id, {"journal_entry": je.name, "status": SUBMITTED})
 	return je.name

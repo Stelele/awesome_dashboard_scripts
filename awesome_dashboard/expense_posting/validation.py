@@ -20,8 +20,9 @@ from frappe.utils import getdate
 
 CURRENCY = "USD"
 CASH_MODE_OF_PAYMENT = "Cash"
-# Starting value; measured on the bench (plan Task 7). One batch holds the Journal Entry
-# naming-series lock until it commits, so every other JE in ERPNext waits behind it.
+# Measured on the bench (2026-12-03): about 0.15 s a line, so 300 lines commit in ~45 s. Ops
+# entries have their own naming series (posting.OPS_JE_SERIES), so a running batch doesn't hold up
+# other Journal Entries; the cap keeps one transaction, and one backfill, to a bounded size.
 MAX_BATCH_ENTRIES = 300
 
 
