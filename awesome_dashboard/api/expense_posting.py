@@ -25,10 +25,13 @@ def post_expense_batch(company: str, key: str, entries: list | str) -> dict:
 	if not key or len(key) > MAX_KEY_LENGTH:
 		frappe.throw(_("key is required and at most {0} characters").format(MAX_KEY_LENGTH))
 	entries = frappe.parse_json(entries) if isinstance(entries, str) else entries
+	if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+		frappe.throw(_("entries must be a list of objects"))
 	validate_entries(company, entries)
 	resolve_cash_account(company)
 	job_id = f"ops-{key}"
-	frappe.enqueue(
+	# None when a job with this id is still queued or running: deduplicate skipped this one.
+	job = frappe.enqueue(
 		"awesome_dashboard.expense_posting.posting.run_batch",
 		queue="long",
 		job_id=job_id,
@@ -37,7 +40,7 @@ def post_expense_batch(company: str, key: str, entries: list | str) -> dict:
 		key=key,
 		entries=entries,
 	)
-	return {"job_id": job_id}
+	return {"job_id": job_id, "queued": job is not None}
 
 
 @frappe.whitelist()

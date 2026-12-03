@@ -200,7 +200,7 @@ class TestPostBatch(PostingTestCase):
 		line = self.entry()
 		with patch.object(frappe, "enqueue") as enqueue:
 			result = post_expense_batch(self.setup.company, "k1", json.dumps([line]))
-		self.assertEqual(result, {"job_id": "ops-k1"})
+		self.assertEqual(result, {"job_id": "ops-k1", "queued": True})
 		enqueue.assert_called_once()
 		args, kwargs = enqueue.call_args
 		self.assertEqual(args, ("awesome_dashboard.expense_posting.posting.run_batch",))
@@ -215,6 +215,18 @@ class TestPostBatch(PostingTestCase):
 			},
 		)
 		self.assertEqual(kwargs["entries"], [line])
+
+	def test_a_resend_while_the_job_is_still_queued_says_it_was_not_queued(self):
+		# frappe.enqueue returns None when deduplicate skips the job; the caller must know.
+		with patch.object(frappe, "enqueue", return_value=None):
+			result = post_expense_batch(self.setup.company, "k3", [self.entry()])
+		self.assertEqual(result, {"job_id": "ops-k3", "queued": False})
+
+	def test_entries_that_are_not_a_list_of_objects_are_refused(self):
+		for entries in ('"oops"', '{"ops_line_id": "x"}', "[1, 2]"):
+			with patch.object(frappe, "enqueue") as enqueue, self.assertRaises(frappe.ValidationError):
+				post_expense_batch(self.setup.company, "k4", entries)
+			enqueue.assert_not_called()
 
 	def test_a_bad_batch_is_refused_before_anything_is_queued(self):
 		with patch.object(frappe, "enqueue") as enqueue, self.assertRaises(frappe.ValidationError):
@@ -345,4 +357,33 @@ class TestStaleSnapshot(PostingTestCase):
 				(voided, line_id),
 			)
 			other.commit()
+			other.close()
+
+	def test_cancel_does_not_cancel_an_entry_another_job_cancelled_meanwhile(self):
+		line = self.entry()
+		line_id = line["ops_line_id"]
+		je = self.post(line)[line_id]
+		frappe.db.commit()
+
+		other = self.other_connection()
+		cancels = []
+		real_cancel = JournalEntry.cancel
+		try:
+			frappe.db.sql("SET SESSION innodb_snapshot_isolation = OFF")
+			frappe.db.sql("select docstatus from `tabJournal Entry` where name = %s", je)
+			cur = other.cursor()
+			cur.execute("update `tabJournal Entry` set docstatus = 2 where name = %s", (je,))
+			cur.execute("update `tabOps Line Posting` set status = 'Cancelled' where name = %s", (line_id,))
+			other.commit()
+
+			def cancel(doc):
+				cancels.append(doc.name)
+				return real_cancel(doc)
+
+			with patch.object(JournalEntry, "cancel", cancel):
+				self.assertEqual(posting.cancel_lines([line_id]), {line_id: je})
+			self.assertEqual(cancels, [])
+		finally:
+			frappe.db.rollback()
+			frappe.db.sql("SET SESSION innodb_snapshot_isolation = ON")
 			other.close()

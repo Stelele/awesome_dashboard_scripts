@@ -79,9 +79,7 @@ def create_cost_center(company: str, cost_center_name: str):
 	if not cost_center_name:
 		frappe.throw(_("Cost centre name is required"))
 
-	existing = frappe.db.get_value(
-		"Cost Center", {"company": company, "cost_center_name": cost_center_name}, "name"
-	)
+	existing = _usable_cost_center(company, cost_center_name)
 	if not existing:
 		root = frappe.db.get_value(
 			"Cost Center",
@@ -90,17 +88,41 @@ def create_cost_center(company: str, cost_center_name: str):
 		)
 		if not root:
 			frappe.throw(_("Company {0} has no root cost centre").format(company))
-		existing = (
-			frappe.get_doc(
-				{
-					"doctype": "Cost Center",
-					"cost_center_name": cost_center_name,
-					"company": company,
-					"parent_cost_center": root,
-					"is_group": 0,
-				}
+		try:
+			existing = (
+				frappe.get_doc(
+					{
+						"doctype": "Cost Center",
+						"cost_center_name": cost_center_name,
+						"company": company,
+						"parent_cost_center": root,
+						"is_group": 0,
+					}
+				)
+				.insert()
+				.name
 			)
-			.insert()
-			.name
-		)
+		except frappe.DuplicateEntryError:
+			# A concurrent create of the same name won; hand back its cost centre.
+			existing = _usable_cost_center(company, cost_center_name)
 	return {"name": existing, "cost_center_name": cost_center_name}
+
+
+def _usable_cost_center(company: str, cost_center_name: str) -> str | None:
+	"""The cost centre of this name, if any; refuses a group or disabled one rather than hand it
+	back as if it could take postings."""
+	row = frappe.db.get_value(
+		"Cost Center",
+		{"company": company, "cost_center_name": cost_center_name},
+		["name", "is_group", "disabled"],
+		as_dict=True,
+	)
+	if not row:
+		return None
+	if row.is_group or row.disabled:
+		frappe.throw(
+			_("Cost centre {0} already exists and is a group or disabled; pick another name.").format(
+				row.name
+			)
+		)
+	return row.name

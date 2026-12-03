@@ -1,3 +1,5 @@
+from unittest.mock import patch
+
 import frappe
 from frappe.tests import IntegrationTestCase
 
@@ -47,3 +49,34 @@ class TestCostCenters(IntegrationTestCase):
 	def test_a_blank_name_is_refused(self):
 		with self.assertRaises(frappe.ValidationError):
 			create_cost_center(self.setup.company, "  ")
+
+	def test_the_name_of_an_existing_group_or_disabled_cost_centre_is_refused(self):
+		frappe.set_user("Administrator")
+		disabled = create_cost_center(self.setup.company, f"Ops Shut {frappe.generate_hash(length=6)}")
+		frappe.db.set_value("Cost Center", disabled["name"], "disabled", 1)
+		root_name = frappe.db.get_value("Cost Center", company_root_cost_center(), "cost_center_name")
+		frappe.set_user(self.setup.api_user)
+		for name in (root_name, disabled["cost_center_name"]):
+			with self.assertRaises(frappe.ValidationError):
+				create_cost_center(self.setup.company, name)
+
+	def test_a_concurrent_create_of_the_same_name_returns_the_winner(self):
+		name = f"Ops Race {frappe.generate_hash(length=6)}"
+		winner = create_cost_center(self.setup.company, name)
+		real_get_value = frappe.db.get_value
+		missed = []
+
+		def get_value(doctype, filters=None, *args, **kwargs):
+			if (
+				doctype == "Cost Center"
+				and isinstance(filters, dict)
+				and "cost_center_name" in filters
+				and not missed
+			):
+				missed.append(True)
+				return None
+			return real_get_value(doctype, filters, *args, **kwargs)
+
+		with patch.object(frappe.db, "get_value", side_effect=get_value):
+			self.assertEqual(create_cost_center(self.setup.company, name), winner)
+		self.assertTrue(missed)

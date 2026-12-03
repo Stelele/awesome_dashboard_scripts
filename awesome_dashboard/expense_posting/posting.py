@@ -166,7 +166,7 @@ def cancel_lines(ops_line_ids: list[str]) -> dict[str, str]:
 		frappe.throw("\n".join(f"line {line_id}: never posted" for line_id in never))
 
 	for line_id, row in rows.items():
-		if frappe.db.get_value("Journal Entry", row.journal_entry, "docstatus") == 1:
+		if _is_submitted(row.journal_entry):
 			frappe.get_doc("Journal Entry", row.journal_entry).cancel()
 		if row.status != CANCELLED:
 			frappe.db.set_value(POSTING, line_id, "status", CANCELLED)
