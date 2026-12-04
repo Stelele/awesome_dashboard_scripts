@@ -10,6 +10,7 @@ app_license = "mit"
 
 fixtures = [
 	{"dt": "Role", "filters": [["name", "=", "Awesome Dashboard User"]]},
+	{"dt": "Custom Field", "filters": [["name", "=", "Journal Entry-ops_line_id"]]},
 ]
 
 # Apps
