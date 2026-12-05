@@ -75,6 +75,8 @@ class TestAmend(PostingTestCase):
 		self.assertEqual(str(je.posting_date), "2026-12-02")
 		self.assertEqual(je.ops_line_id, line["ops_line_id"])
 		self.assertEqual(je.user_remark, "Feed for the broilers")
+		# The visible copy travels with the amendment too.
+		self.assertEqual(je.remark, "Feed for the broilers")
 		self.assertEqual(Decimal(str(je.total_debit)), Decimal("85.50"))
 		debit = [r.account for r in je.accounts if r.debit_in_account_currency]
 		credit = [r.account for r in je.accounts if r.credit_in_account_currency]

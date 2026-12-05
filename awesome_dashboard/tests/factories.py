@@ -51,7 +51,9 @@ def _build() -> OpsSetup:
 	other_cost_center = _ensure_cost_center("Ops Test Other Dept")
 	cash = f"Cash - {ABBR}"
 	ensure_cash_mode_of_payment(cash)
-	frappe.db.set_single_value("Accounts Settings", "enable_immutable_ledger", 0)  # as in production (Frappe Cloud)
+	frappe.db.set_single_value(
+		"Accounts Settings", "enable_immutable_ledger", 0
+	)  # as in production (Frappe Cloud)
 	_ensure_api_user()
 	frappe.db.commit()
 	return OpsSetup(

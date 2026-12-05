@@ -66,7 +66,11 @@ def post_line(company: str, cash_account: str, entry: ValidEntry) -> str:
 			"voucher_type": "Journal Entry",
 			"company": company,
 			"posting_date": entry.posting_date,
+			# The same trail rides both remark fields: user_remark is the durable copy ERPNext never
+			# touches, remark the visible one the form shows. ERPNext may regenerate remark if the
+			# entry later gains references; user_remark keeps the trail whole.
 			"user_remark": entry.user_remark,
+			"remark": entry.user_remark,
 			"ops_line_id": entry.ops_line_id,
 			"accounts": [
 				{
@@ -212,7 +216,9 @@ def amend_line(ops_line_id: str, expense_account: str, cost_center: str) -> str:
 			"voucher_type": current.voucher_type,
 			"company": company,
 			"posting_date": current.posting_date,
+			# The visible remark copy travels with the amendment, as the durable one always has.
 			"user_remark": current.user_remark,
+			"remark": current.remark,
 			"ops_line_id": ops_line_id,
 			"amended_from": current.name,
 			"accounts": [
