@@ -53,6 +53,9 @@ class TestPostBatch(PostingTestCase):
 			self.assertEqual(je.ops_line_id, line_id)
 			self.assertEqual(str(je.posting_date), "2026-12-02")
 			self.assertEqual(je.user_remark, "Feed for the broilers")
+			# The same trail rides the visible remark field, a copy the form shows without a
+			# customization; the durable one stays in user_remark.
+			self.assertEqual(je.remark, "Feed for the broilers")
 			debit = [r for r in je.accounts if r.debit_in_account_currency]
 			credit = [r for r in je.accounts if r.credit_in_account_currency]
 			self.assertEqual([r.account for r in debit], [self.setup.expense_account])
