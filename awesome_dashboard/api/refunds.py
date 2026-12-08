@@ -275,10 +275,16 @@ def close_stale_dashboard_sessions():
 	for entry in open_dashboard:
 		if _is_today(entry.period_start_date, today_date):
 			continue
+		# One savepoint per session: a close that fails part-way (closing inserted, submit
+		# raised) is undone on its own, so its draft is never committed by a later success,
+		# where it would block every future closing of that session. A full rollback here
+		# would also discard the closings that already succeeded in this run.
+		frappe.db.savepoint("close_dashboard_session")
 		try:
 			_close_dashboard_opening_entry(entry.name)
 			closed += 1
 		except Exception:
+			frappe.db.rollback(save_point="close_dashboard_session")
 			_dashboard_logger().error(
 				"Failed to close stale dashboard POS opening entry %s: %s",
 				entry.name,

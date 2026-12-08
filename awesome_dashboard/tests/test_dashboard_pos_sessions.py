@@ -6,10 +6,13 @@ one. Earlier refunds were left unconsolidated, and once ERPNext started refusing
 leave out session invoices, the second refund of a day failed outright.
 """
 
+from unittest.mock import patch
+
 import frappe
 from frappe.tests import IntegrationTestCase
 from frappe.utils import add_days, today
 
+from awesome_dashboard.api import refunds
 from awesome_dashboard.api.refunds import _ensure_dashboard_session, close_stale_dashboard_sessions
 from awesome_dashboard.installer import get_dashboard_pos_profile, get_dashboard_user
 from awesome_dashboard.tests.factories import make_ops_setup
@@ -116,20 +119,46 @@ class TestDashboardPosSessions(IntegrationTestCase):
 
 		self.assert_closed_with(stale, sold)
 
+	def test_scheduler_failed_close_leaves_nothing_behind_and_retries_cleanly(self):
+		yesterday = add_days(today(), -1)
+		stale = self.open_session(f"{yesterday} 08:00:00")
+		sold = self.sell(yesterday, "09:00:00")
+		frappe.set_user("Administrator")
+
+		real_make = refunds.make_closing_entry_from_opening
+
+		def make_closing_that_fails_on_submit(ope):
+			closing = real_make(ope)
+			closing.submit = _raise_submit_failure
+			return closing
+
+		with patch.object(refunds, "make_closing_entry_from_opening", make_closing_that_fails_on_submit):
+			close_stale_dashboard_sessions()
+
+		# The inserted draft is rolled back: a leftover would block every later closing.
+		self.assertFalse(frappe.db.exists("POS Closing Entry", {"pos_opening_entry": stale}))
+		self.assertEqual(frappe.db.get_value("POS Opening Entry", stale, "status"), "Open")
+
+		close_stale_dashboard_sessions()
+
+		self.assert_closed_with(stale, sold)
+
 	def assert_closed_with(self, opening_entry: str, invoice: str):
 		self.assertEqual(frappe.db.get_value("POS Opening Entry", opening_entry, "status"), "Closed")
 		closing = frappe.db.get_value(
 			"POS Closing Entry", {"pos_opening_entry": opening_entry, "docstatus": 1}, "name"
 		)
 		self.assertTrue(closing, "stale session has no submitted POS Closing Entry")
-		included = frappe.get_all(
-			"POS Invoice Reference", filters={"parent": closing}, pluck="pos_invoice"
-		)
+		included = frappe.get_all("POS Invoice Reference", filters={"parent": closing}, pluck="pos_invoice")
 		self.assertIn(invoice, included)
 		self.assertTrue(
 			frappe.db.get_value("POS Invoice", invoice, "consolidated_invoice"),
 			"session invoice was not consolidated into a Sales Invoice",
 		)
+
+
+def _raise_submit_failure():
+	raise frappe.ValidationError("simulated failure after the closing entry was inserted")
 
 
 def _ensure(doctype: str, name: str, **fields):
