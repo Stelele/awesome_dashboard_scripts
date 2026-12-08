@@ -41,7 +41,7 @@ DASHBOARD_PERMISSIONS = {
 		"cancel": 1,
 		"amend": 1,
 	},
-	"POS Closing Entry": {"read": 1, "create": 1, "submit": 1},
+	"POS Closing Entry": {"read": 1, "write": 1, "create": 1, "submit": 1},
 	"POS Invoice": {"read": 1, "write": 1, "create": 1, "submit": 1},
 	"POS Opening Entry": {"read": 1, "write": 1, "create": 1, "submit": 1, "cancel": 1},
 	"POS Profile": {"read": 1},
@@ -70,6 +70,10 @@ DASHBOARD_PERMISSIONS = {
 		"cancel": 1,
 		"amend": 1,
 	},
+	# Closing a dashboard POS session (refunds close yesterday's, or another company's, inline)
+	# reads the session's invoices and consolidates them into a Sales Invoice that ERPNext
+	# saves and submits with permission checks on. No cancel/amend: the role never undoes one.
+	"Sales Invoice": {"read": 1, "write": 1, "create": 1, "submit": 1},
 	"Selling Settings": {"read": 1},
 	"Stock Reconciliation": {"read": 1, "write": 1, "create": 1, "submit": 1, "amend": 1},
 	"Supplier": {"read": 1, "write": 1, "create": 1},

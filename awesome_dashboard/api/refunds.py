@@ -178,22 +178,16 @@ def _close_dashboard_opening_entry(ope_name: str):
 	Entry" button), so the session's invoices, payments and taxes are included and get
 	consolidated; ERPNext refuses a closing that leaves any of them out.
 
-	Runs as Administrator. Closing is app-owned session bookkeeping, and both
-	``get_invoices`` and the consolidation it triggers (a Sales Invoice saved without
-	ignore_permissions) need Sales Invoice rights the dashboard role deliberately lacks.
-	Callers only reach this for dashboard-profile sessions, after their own checks.
+	Runs as the caller: the refund path as the dashboard user (whose role holds the
+	closing and consolidation grants in DASHBOARD_PERMISSIONS), the scheduler as
+	Administrator.
 	"""
 	ope = frappe.get_doc("POS Opening Entry", ope_name)
 	if ope.status != "Open":
 		return
-	caller = frappe.session.user
-	frappe.set_user("Administrator")
-	try:
-		closing = make_closing_entry_from_opening(ope)
-		closing.insert()
-		closing.submit()
-	finally:
-		frappe.set_user(caller)
+	closing = make_closing_entry_from_opening(ope)
+	closing.insert()
+	closing.submit()
 	_dashboard_logger().info(
 		"Closed dashboard POS opening entry %s for profile %s", ope.name, ope.pos_profile
 	)
