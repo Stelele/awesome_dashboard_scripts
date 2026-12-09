@@ -1,13 +1,14 @@
 import json
 
 import frappe
+from erpnext.accounts.doctype.pos_closing_entry.pos_closing_entry import make_closing_entry_from_opening
 from erpnext.accounts.doctype.pos_invoice.pos_invoice import make_sales_return
 from erpnext.controllers.sales_and_purchase_return import (
 	get_invoice_item_returned_qty,
 	is_invoice_returnable,
 )
 from frappe import _
-from frappe.utils import cint, flt, today
+from frappe.utils import cint, flt, getdate, today
 
 from awesome_dashboard.installer import get_dashboard_pos_profile, get_dashboard_user
 
@@ -165,28 +166,27 @@ def _dashboard_logger():
 	return frappe.logger("dashboard_pos")
 
 
-def _close_dashboard_opening_entry(ope_name: str, today_date: str | None = None):
-	"""Close an open POS Opening Entry by creating and submitting a POS Closing Entry."""
+def _is_today(period_start_date, today_date: str) -> bool:
+	"""POS Opening Entry.period_start_date is a Datetime: compare dates, never strings."""
+	return bool(period_start_date) and getdate(period_start_date) == getdate(today_date)
+
+
+def _close_dashboard_opening_entry(ope_name: str):
+	"""Close an open POS Opening Entry with a POS Closing Entry that carries its invoices.
+
+	Built by ERPNext's own ``make_closing_entry_from_opening`` (the "Create POS Closing
+	Entry" button), so the session's invoices, payments and taxes are included and get
+	consolidated; ERPNext refuses a closing that leaves any of them out.
+
+	Runs as the caller: the refund path as the dashboard user (whose role holds the
+	closing and consolidation grants in DASHBOARD_PERMISSIONS), the scheduler as
+	Administrator.
+	"""
 	ope = frappe.get_doc("POS Opening Entry", ope_name)
 	if ope.status != "Open":
 		return
-	close_date = today_date or today()
-	closing = frappe.get_doc(
-		{
-			"doctype": "POS Closing Entry",
-			"pos_opening_entry": ope.name,
-			"company": ope.company,
-			"pos_profile": ope.pos_profile,
-			"user": ope.user,
-			"period_start_date": close_date,
-			"period_end_date": close_date,
-			"posting_date": close_date,
-		}
-	)
-	# App-owned infrastructure: the closing entry is created and submitted by the
-	# session lifecycle itself (scheduler runs as Administrator, refund path has
-	# the role grants) — ignore_permissions keeps both paths uniform.
-	closing.insert(ignore_permissions=True)
+	closing = make_closing_entry_from_opening(ope)
+	closing.insert()
 	closing.submit()
 	_dashboard_logger().info(
 		"Closed dashboard POS opening entry %s for profile %s", ope.name, ope.pos_profile
@@ -211,13 +211,12 @@ def _ensure_dashboard_session(company: str) -> str:
 	)
 
 	for entry in open_dashboard:
-		period = str(entry.period_start_date) if entry.period_start_date else ""
-		if entry.pos_profile == profile and period == today_date:
+		if entry.pos_profile == profile and _is_today(entry.period_start_date, today_date):
 			return entry.name
 
 	# Close stale same-company or any other open dashboard session (one user, one open session).
 	for entry in open_dashboard:
-		_close_dashboard_opening_entry(entry.name, today_date=today_date)
+		_close_dashboard_opening_entry(entry.name)
 
 	dashboard_user = get_dashboard_user()
 	profile_doc = frappe.get_doc("POS Profile", profile)
@@ -268,13 +267,18 @@ def close_stale_dashboard_sessions():
 		fields=["name", "period_start_date"],
 	)
 	for entry in open_dashboard:
-		period = str(entry.period_start_date) if entry.period_start_date else ""
-		if period == today_date:
+		if _is_today(entry.period_start_date, today_date):
 			continue
+		# One savepoint per session: a close that fails part-way (closing inserted, submit
+		# raised) is undone on its own, so its draft is never committed by a later success,
+		# where it would block every future closing of that session. A full rollback here
+		# would also discard the closings that already succeeded in this run.
+		frappe.db.savepoint("close_dashboard_session")
 		try:
-			_close_dashboard_opening_entry(entry.name, today_date=today_date)
+			_close_dashboard_opening_entry(entry.name)
 			closed += 1
 		except Exception:
+			frappe.db.rollback(save_point="close_dashboard_session")
 			_dashboard_logger().error(
 				"Failed to close stale dashboard POS opening entry %s: %s",
 				entry.name,
