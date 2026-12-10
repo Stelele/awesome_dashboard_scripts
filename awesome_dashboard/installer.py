@@ -84,6 +84,7 @@ DASHBOARD_PERMISSIONS = {
 def after_install():
 	"""Grant dashboard role permissions after the app is installed."""
 	ensure_dashboard_permissions()
+	ensure_dashboard_indexes()
 
 
 def after_migrate():
@@ -93,7 +94,34 @@ def after_migrate():
 	because add_permission copies them into Custom DocPerm before adding the
 	new rule."""
 	ensure_dashboard_permissions()
+	ensure_dashboard_indexes()
 	seed_dashboard_pos_profiles()
+
+
+# Composite indexes on core ERPNext tables that the dashboard queries need once a site has
+# years of history (measured on 3 years of a busy POS shop: 548k POS Invoices, 1.4M stock
+# ledger entries). Without them each call reads the whole table. Migrate never drops
+# composite indexes it did not create, and add_index skips one that already exists.
+DASHBOARD_INDEXES = {
+	# unconsolidated POS invoices (stock reserved by open POS sales): MariaDB serves
+	# `consolidated_invoice IS NULL OR consolidated_invoice = ''` from this as ref_or_null
+	"POS Invoice": (
+		"awesome_dashboard_unconsolidated",
+		["company", "docstatus", "consolidated_invoice"],
+	),
+	# stock value over time: opening balance and the running sum read only this index
+	"Stock Ledger Entry": (
+		"awesome_dashboard_stock_value",
+		["company", "is_cancelled", "posting_date", "creation", "stock_value_difference"],
+	),
+}
+
+
+def ensure_dashboard_indexes():
+	"""Add DASHBOARD_INDEXES if missing. Online DDL: the table stays writable while it builds
+	(about a minute per million rows)."""
+	for doctype, (index_name, fields) in DASHBOARD_INDEXES.items():
+		frappe.db.add_index(doctype, fields, index_name)
 
 
 def ensure_dashboard_permissions():

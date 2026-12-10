@@ -107,6 +107,17 @@ def get_stock_levels(warehouse: str, company: str, pack_size_map: dict | None = 
 	return data
 
 
+# Stock value on the day before from_date: every ledger entry before the range, summed. The
+# running balances then only walk the range itself. Same rows and the same order as one
+# running sum from the first entry ever, so the same numbers, but it is a plain SUM over the
+# awesome_dashboard_stock_value index instead of reading and sorting the whole ledger.
+OPENING_BALANCE = """
+	SELECT COALESCE(SUM(stock_value_difference), 0) AS balance
+	FROM `tabStock Ledger Entry`
+	WHERE company = %(company)s AND is_cancelled = 0 AND posting_date < %(from_date)s
+"""
+
+
 @frappe.whitelist(allow_guest=False)
 def get_average_stock_value(from_date: str, to_date: str, company: str, time_grouping: str):
 	"""Get average stock value per time period using running balance.
@@ -139,19 +150,17 @@ def get_average_stock_value(from_date: str, to_date: str, company: str, time_gro
 				SELECT
 					posting_date,
 					creation,
-					SUM(stock_value_difference) OVER (
-						PARTITION BY company
+					opening.balance + SUM(stock_value_difference) OVER (
 						ORDER BY posting_date, creation
 						ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
 					) AS current_asset_value
 				FROM `tabStock Ledger Entry`
+				CROSS JOIN ({OPENING_BALANCE}) AS opening
 				WHERE
-					company = %s
+					company = %(company)s
 					AND is_cancelled = 0
-					AND posting_date <= %s
+					AND posting_date BETWEEN %(from_date)s AND %(to_date)s
 			) AS BaseBalance
-			WHERE
-				posting_date >= %s
 		) AS GroupedBalance
 		GROUP BY
 			grouping_name
@@ -159,7 +168,9 @@ def get_average_stock_value(from_date: str, to_date: str, company: str, time_gro
 			grouping_name
 	"""
 
-	return frappe.db.sql(query, (company, to_date, from_date), as_dict=True)
+	return frappe.db.sql(
+		query, {"company": company, "from_date": from_date, "to_date": to_date}, as_dict=True
+	)
 
 
 @frappe.whitelist(allow_guest=False)
@@ -171,16 +182,16 @@ def get_daily_stock_value(from_date: str, to_date: str, company: str):
 	        to_date: End date (YYYY-MM-DD)
 	        company: Company name
 	"""
-	query = """
+	# Interpolates only the constant OPENING_BALANCE subquery; every value is a bound parameter.
+	query = f"""  # nosemgrep: frappe-sql-format-injection
 		SELECT
 			posting_date,
 			current_asset_value AS daily_stock_value,
-			DATEDIFF(%s, posting_date) + 1 AS days_from_end
+			DATEDIFF(%(to_date)s, posting_date) + 1 AS days_from_end
 		FROM (
 			SELECT
 				posting_date,
-				SUM(stock_value_difference) OVER (
-					PARTITION BY company
+				opening.balance + SUM(stock_value_difference) OVER (
 					ORDER BY posting_date, creation
 					ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
 				) as current_asset_value,
@@ -189,16 +200,18 @@ def get_daily_stock_value(from_date: str, to_date: str, company: str):
 					ORDER BY creation DESC
 				) as rn
 			FROM `tabStock Ledger Entry`
+			CROSS JOIN ({OPENING_BALANCE}) AS opening
 			WHERE
-				company = %s
+				company = %(company)s
 				AND is_cancelled = 0
-				AND posting_date <= %s
+				AND posting_date BETWEEN %(from_date)s AND %(to_date)s
 		) AS RunningBalance
 		WHERE
 			rn = 1
-			AND posting_date >= %s
 		ORDER BY
 			posting_date
 	"""
 
-	return frappe.db.sql(query, (to_date, company, to_date, from_date), as_dict=True)
+	return frappe.db.sql(
+		query, {"company": company, "from_date": from_date, "to_date": to_date}, as_dict=True
+	)
