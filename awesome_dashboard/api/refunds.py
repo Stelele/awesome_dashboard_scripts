@@ -49,12 +49,22 @@ def _held_outbox_rows(
 	filters = {"status": "held", "pos_profile": ["in", profiles]}
 	if search_term:
 		filters["till_receipt_no"] = ["like", f"{_escape_like(search_term)}%"]
+	if from_date and to_date:
+		filters["sale_time"] = [
+			"between",
+			[f"{getdate(from_date)} 00:00:00", f"{getdate(to_date)} 23:59:59.999999"],
+		]
+	elif from_date:
+		filters["sale_time"] = [">=", f"{getdate(from_date)} 00:00:00"]
+	elif to_date:
+		filters["sale_time"] = ["<=", f"{getdate(to_date)} 23:59:59.999999"]
 
 	entries = frappe.get_all(
 		"POS Outbox Entry",
 		filters=filters,
 		fields=["name", "till_receipt_no", "sale_time", "user", "pos_profile", "payload"],
 		order_by="sale_time desc",
+		limit=limit,
 	)
 
 	rows = []
