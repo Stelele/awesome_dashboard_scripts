@@ -8,9 +8,91 @@ from erpnext.controllers.sales_and_purchase_return import (
 	is_invoice_returnable,
 )
 from frappe import _
-from frappe.utils import cint, flt, getdate, today
+from frappe.utils import cint, flt, get_datetime, getdate, today
 
 from awesome_dashboard.installer import get_dashboard_pos_profile, get_dashboard_user
+
+HELD_ENTRY_STATUS = "Held (owner must release)"
+
+
+def _payload_dict(raw):
+	if isinstance(raw, str):
+		try:
+			return frappe.parse_json(raw) or {}
+		except Exception:
+			return {}
+	return raw if isinstance(raw, dict) else {}
+
+
+def _held_outbox_rows(
+	company: str, search_term: str | None, from_date: str | None, to_date: str | None, limit: int
+):
+	"""Held outbox entries for the company as refund-search rows."""
+	if "pos_outbox" not in frappe.get_installed_apps():
+		return []
+	if not frappe.db.exists("DocType", "POS Outbox Entry"):
+		return []
+
+	profiles = frappe.get_all("POS Profile", filters={"company": company}, pluck="name")
+	if not profiles:
+		return []
+
+	filters = {"status": "held", "pos_profile": ["in", profiles]}
+	if search_term:
+		filters["till_receipt_no"] = ["like", f"{search_term}%"]
+
+	entries = frappe.get_all(
+		"POS Outbox Entry",
+		filters=filters,
+		fields=["name", "till_receipt_no", "sale_time", "user", "pos_profile", "payload"],
+		order_by="sale_time desc",
+		limit=limit,
+	)
+
+	rows = []
+	for entry in entries:
+		sale_time = get_datetime(entry.sale_time) if entry.sale_time else None
+		sale_date = getdate(sale_time) if sale_time else None
+		if from_date and (not sale_date or sale_date < getdate(from_date)):
+			continue
+		if to_date and (not sale_date or sale_date > getdate(to_date)):
+			continue
+
+		payload = _payload_dict(entry.payload)
+		items = payload.get("items") or []
+		payments = payload.get("payments") or []
+		total = payload.get("grand_total")
+		if total in (None, ""):
+			if payments:
+				total = sum(flt(row.get("amount")) for row in payments)
+			else:
+				total = sum(flt(item.get("qty")) * flt(item.get("rate")) for item in items)
+
+		customer = payload.get("customer")
+		customer_name = payload.get("customer_name") or (
+			frappe.db.get_value("Customer", customer, "customer_name") if customer else None
+		)
+		currency = payload.get("currency") or frappe.db.get_value("Company", company, "default_currency")
+
+		rows.append(
+			{
+				"name": entry.name,
+				"customer": customer,
+				"customer_name": customer_name or entry.till_receipt_no or "",
+				"status": HELD_ENTRY_STATUS,
+				"grand_total": flt(total),
+				"currency": currency or "",
+				"posting_date": str(sale_date) if sale_date else None,
+				"posting_time": sale_time.strftime("%H:%M:%S") if sale_time else None,
+				"paid_amount": flt(total),
+				"total_qty": sum(flt(item.get("qty")) for item in items),
+				"owner": entry.user,
+				"till_receipt_no": entry.till_receipt_no,
+				"pos_outbox_entry": entry.name,
+				"is_held": 1,
+			}
+		)
+	return rows
 
 
 @frappe.whitelist(allow_guest=False)
@@ -49,32 +131,41 @@ def get_pos_invoices_for_refund(
 	if status and status != "All":
 		filters["status"] = status
 
+	has_till_receipt_no = frappe.get_meta("POS Invoice").has_field("till_receipt_no")
+
 	or_filters = None
 	if search_term:
 		or_filters = {
 			"name": ["like", f"%{search_term}%"],
 			"customer_name": ["like", f"%{search_term}%"],
 		}
+		if has_till_receipt_no:
+			or_filters["till_receipt_no"] = ["like", f"{search_term}%"]
 
+	fields = [
+		"name",
+		"customer",
+		"customer_name",
+		"status",
+		"grand_total",
+		"currency",
+		"posting_date",
+		"posting_time",
+		"paid_amount",
+		"total_qty",
+		"owner",
+	]
+	if has_till_receipt_no:
+		fields.append("till_receipt_no")
+
+	limit = cint(limit) or 200
 	invoices = frappe.get_all(
 		"POS Invoice",
 		filters=filters,
 		or_filters=or_filters,
-		fields=[
-			"name",
-			"customer",
-			"customer_name",
-			"status",
-			"grand_total",
-			"currency",
-			"posting_date",
-			"posting_time",
-			"paid_amount",
-			"total_qty",
-			"owner",
-		],
+		fields=fields,
 		order_by="posting_date desc, posting_time desc",
-		limit=cint(limit) or 200,
+		limit=limit,
 	)
 
 	# Filter to only returnable invoices (excludes already-returned, drafts, etc.)
@@ -82,6 +173,9 @@ def get_pos_invoices_for_refund(
 	for inv in invoices:
 		if is_invoice_returnable("POS Invoice", inv.name):
 			returnable.append(inv)
+
+	if has_till_receipt_no:
+		returnable.extend(_held_outbox_rows(company, search_term, from_date, to_date, limit))
 
 	return returnable
 
