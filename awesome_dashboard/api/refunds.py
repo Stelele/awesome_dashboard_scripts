@@ -20,8 +20,17 @@ def _payload_dict(raw):
 		try:
 			return frappe.parse_json(raw) or {}
 		except Exception:
+			frappe.log_error(
+				title="Invalid POS Outbox Entry payload",
+				message=frappe.get_traceback(),
+			)
 			return {}
 	return raw if isinstance(raw, dict) else {}
+
+
+def _escape_like(value):
+	"""Escape LIKE wildcards so a search term matches literally."""
+	return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def _held_outbox_rows(
@@ -39,14 +48,13 @@ def _held_outbox_rows(
 
 	filters = {"status": "held", "pos_profile": ["in", profiles]}
 	if search_term:
-		filters["till_receipt_no"] = ["like", f"{search_term}%"]
+		filters["till_receipt_no"] = ["like", f"{_escape_like(search_term)}%"]
 
 	entries = frappe.get_all(
 		"POS Outbox Entry",
 		filters=filters,
 		fields=["name", "till_receipt_no", "sale_time", "user", "pos_profile", "payload"],
 		order_by="sale_time desc",
-		limit=limit,
 	)
 
 	rows = []
@@ -92,7 +100,7 @@ def _held_outbox_rows(
 				"is_held": 1,
 			}
 		)
-	return rows
+	return rows[:limit]
 
 
 @frappe.whitelist(allow_guest=False)
@@ -135,12 +143,13 @@ def get_pos_invoices_for_refund(
 
 	or_filters = None
 	if search_term:
+		escaped_search_term = _escape_like(search_term)
 		or_filters = {
-			"name": ["like", f"%{search_term}%"],
-			"customer_name": ["like", f"%{search_term}%"],
+			"name": ["like", f"%{escaped_search_term}%"],
+			"customer_name": ["like", f"%{escaped_search_term}%"],
 		}
 		if has_till_receipt_no:
-			or_filters["till_receipt_no"] = ["like", f"{search_term}%"]
+			or_filters["till_receipt_no"] = ["like", f"{escaped_search_term}%"]
 
 	fields = [
 		"name",
@@ -177,7 +186,7 @@ def get_pos_invoices_for_refund(
 	if has_till_receipt_no:
 		returnable.extend(_held_outbox_rows(company, search_term, from_date, to_date, limit))
 
-	return returnable
+	return returnable[:limit]
 
 
 @frappe.whitelist(allow_guest=False)
@@ -481,7 +490,7 @@ def process_pos_refund(invoice_name: str, return_items: str, company: str | None
 	"""
 	try:
 		return_items = json.loads(return_items)
-	except (ValueError, TypeError):
+	except ValueError, TypeError:
 		frappe.throw(_("Invalid return items payload."))
 
 	if not return_items or not isinstance(return_items, list):
